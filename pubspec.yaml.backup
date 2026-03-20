@@ -1,0 +1,44 @@
+name: pdf_annotator
+description: Lector PDF profesional con anotaciones
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  
+  # PDF Viewer
+  syncfusion_flutter_pdfviewer: ^24.1.45
+  
+  # Base de datos
+  sqflite: ^2.3.0
+  path: ^1.8.3
+  path_provider: ^2.1.1
+  
+  # Para seleccionar archivos (ALTERNATIVA MODERNA A file_picker)
+  file_selector: ^0.9.2+4
+  
+  # Utilidades
+  permission_handler: ^11.0.1
+  share_plus: ^7.2.0
+  
+  # UI
+  google_fonts: ^6.1.0
+  flutter_colorpicker: ^1.0.3
+  
+  # Almacenamiento local
+  shared_preferences: ^2.2.2
+  
+  # Identificador único
+  crypto: ^3.0.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.0
+
+flutter:
+  uses-material-design: true

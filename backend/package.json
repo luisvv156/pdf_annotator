@@ -1,0 +1,14 @@
+{
+  "name": "pdf-annotator-ai-backend",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node server.mjs",
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.21.2",
+    "openai": "^4.104.0"
+  }
+}
