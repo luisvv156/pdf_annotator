@@ -236,6 +236,8 @@ class _AiHubScreenState extends State<AiHubScreen> {
         children: [
           Row(
             children: [
+              _statusChip(context, insight.engineLabel),
+              const SizedBox(width: 8),
               _statusChip(context, insight.maturityLabel),
               const Spacer(),
               Text(
@@ -276,6 +278,20 @@ class _AiHubScreenState extends State<AiHubScreen> {
               ),
             ],
           ),
+          if (insight.smartCollections.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: insight.smartCollections
+                  .take(4)
+                  .map(
+                    (item) =>
+                        _topicChip(context, '${item.title}: ${item.count}'),
+                  )
+                  .toList(),
+            ),
+          ],
           if (insight.recommendations.isNotEmpty) ...[
             const SizedBox(height: 14),
             Text(
@@ -357,6 +373,7 @@ class _AiHubScreenState extends State<AiHubScreen> {
             spacing: 8,
             runSpacing: 8,
             children: [
+              _statusChip(context, insight.engineLabel),
               _statusChip(context, insight.profileLabel),
               _statusChip(context, insight.readinessLabel),
               _statusChip(context, insight.suggestedCategory),
@@ -495,6 +512,55 @@ class _AiHubScreenState extends State<AiHubScreen> {
         _listBlock(context, 'Fortalezas', insight.strengths.take(3).toList()),
         const SizedBox(height: 12),
         _listBlock(context, 'Riesgos', insight.risks.take(3).toList()),
+        if (insight.relatedBooks.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Text(
+            'Relacionados',
+            style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+          ),
+          const SizedBox(height: 8),
+          ...insight.relatedBooks.take(3).map((item) {
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: InkWell(
+                onTap: () => _selectBook(item.libro),
+                borderRadius: BorderRadius.circular(12),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              item.libro.nombre,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .bodyMedium
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              _shorten(item.reason, 70),
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text('${item.similarityScore}%'),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          }),
+        ],
       ],
     );
   }

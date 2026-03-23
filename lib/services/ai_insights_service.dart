@@ -4,17 +4,27 @@ import '../database/database_helper.dart';
 import '../models/ai_insights.dart';
 import '../models/anotacion.dart';
 import '../models/libro.dart';
-import 'ai_remote_service.dart';
+import 'ai_engine_config.dart';
+
+class _BookContext {
+  final Libro libro;
+  final List<Anotacion> anotaciones;
+  final String extractedText;
+  final List<String> tags;
+
+  const _BookContext({
+    required this.libro,
+    required this.anotaciones,
+    required this.extractedText,
+    required this.tags,
+  });
+}
 
 class AiInsightsService {
-  AiInsightsService({
-    DatabaseHelper? dbHelper,
-    AiRemoteService? remoteService,
-  })  : _dbHelper = dbHelper ?? DatabaseHelper(),
-        _remoteService = remoteService ?? const AiRemoteService();
+  AiInsightsService({DatabaseHelper? dbHelper})
+      : _dbHelper = dbHelper ?? DatabaseHelper();
 
   final DatabaseHelper _dbHelper;
-  final AiRemoteService _remoteService;
 
   static const Set<String> _stopWords = {
     'a',
@@ -100,49 +110,48 @@ class AiInsightsService {
   };
 
   Future<AiLibraryInsight> buildLibraryInsight() async {
-    final libros = await _dbHelper.obtenerLibros();
+    final contexts = await _loadBookContexts();
     final categoryCount = <String, int>{};
     final topicCount = <String, int>{};
     final candidates = <({Libro libro, int score, List<String> tags})>[];
-    int indexedBooks = 0;
-    int annotatedBooks = 0;
-    int totalAnnotations = 0;
-    int totalNotes = 0;
-    int totalIndexedCharacters = 0;
+    var indexedBooks = 0;
+    var annotatedBooks = 0;
+    var totalAnnotations = 0;
+    var totalNotes = 0;
+    var totalIndexedCharacters = 0;
+    var favoriteBooks = 0;
 
-    for (final libro in libros) {
+    for (final context in contexts) {
+      final libro = context.libro;
       final category =
           libro.categoria.trim().isEmpty ? 'General' : libro.categoria;
       categoryCount.update(category, (value) => value + 1, ifAbsent: () => 1);
 
-      final anotaciones = await _dbHelper.obtenerTodasAnotaciones(libro.pdfId);
-      final aiDocument = await _dbHelper.obtenerDocumentoAi(libro.pdfId);
-      final extractedText = _usableExtractedText(aiDocument);
-
-      if (extractedText.isNotEmpty) {
+      if (context.extractedText.isNotEmpty) {
         indexedBooks++;
-        totalIndexedCharacters += extractedText.length;
+        totalIndexedCharacters += context.extractedText.length;
       }
-      if (anotaciones.isNotEmpty) {
+      if (context.anotaciones.isNotEmpty) {
         annotatedBooks++;
       }
+      if (libro.favorito) {
+        favoriteBooks++;
+      }
 
-      totalAnnotations += anotaciones.length;
-      totalNotes +=
-          anotaciones.where((a) => a.tipo == TipoAnotacion.note).length;
+      totalAnnotations += context.anotaciones.length;
+      totalNotes += context.anotaciones
+          .where((item) => item.tipo == TipoAnotacion.note)
+          .length;
 
-      final tags = _extractKeywordsFromBook(
-        libro,
-        anotaciones,
-        extractedText: extractedText,
-        limit: 4,
-      );
-      for (final tag in tags) {
+      for (final tag in context.tags) {
         topicCount.update(tag, (value) => value + 1, ifAbsent: () => 1);
       }
 
-      final score = _scoreBook(libro, anotaciones, extractedText);
-      candidates.add((libro: libro, score: score, tags: tags));
+      candidates.add((
+        libro: libro,
+        score: _scoreBook(libro, context.anotaciones, context.extractedText),
+        tags: context.tags,
+      ));
     }
 
     final sortedCategories = categoryCount.entries.toList()
@@ -151,27 +160,29 @@ class AiInsightsService {
       ..sort((a, b) => b.value.compareTo(a.value));
     candidates.sort((a, b) => b.score.compareTo(a.score));
 
+    final totalBooks = contexts.length;
     return AiLibraryInsight(
+      engineLabel: AiEngineConfig.engineLabel,
       headline: _buildLibraryHeadline(
-        totalBooks: libros.length,
+        totalBooks: totalBooks,
         indexedBooks: indexedBooks,
         annotatedBooks: annotatedBooks,
       ),
       overview: _buildLibraryOverview(
-        totalBooks: libros.length,
-        favoriteBooks: libros.where((libro) => libro.favorito).length,
+        totalBooks: totalBooks,
+        favoriteBooks: favoriteBooks,
         indexedBooks: indexedBooks,
         annotatedBooks: annotatedBooks,
         totalAnnotations: totalAnnotations,
         topTopics: sortedTopics.take(3).map((item) => item.key).toList(),
       ),
       maturityLabel: _buildMaturityLabel(
-        totalBooks: libros.length,
+        totalBooks: totalBooks,
         indexedBooks: indexedBooks,
         annotatedBooks: annotatedBooks,
       ),
-      totalBooks: libros.length,
-      favoriteBooks: libros.where((libro) => libro.favorito).length,
+      totalBooks: totalBooks,
+      favoriteBooks: favoriteBooks,
       annotatedBooks: annotatedBooks,
       indexedBooks: indexedBooks,
       totalAnnotations: totalAnnotations,
@@ -179,18 +190,18 @@ class AiInsightsService {
       totalIndexedCharacters: totalIndexedCharacters,
       topTopics: sortedTopics.take(8).map((item) => item.key).toList(),
       strengths: _buildLibraryStrengths(
-        totalBooks: libros.length,
+        totalBooks: totalBooks,
         indexedBooks: indexedBooks,
         annotatedBooks: annotatedBooks,
         totalAnnotations: totalAnnotations,
       ),
       risks: _buildLibraryRisks(
-        totalBooks: libros.length,
+        totalBooks: totalBooks,
         indexedBooks: indexedBooks,
         annotatedBooks: annotatedBooks,
       ),
       focusAreas: _buildLibraryFocusAreas(
-        totalBooks: libros.length,
+        totalBooks: totalBooks,
         indexedBooks: indexedBooks,
         totalAnnotations: totalAnnotations,
       ),
@@ -206,157 +217,161 @@ class AiInsightsService {
           tags: item.tags,
         );
       }).toList(),
+      smartCollections: _buildSmartCollections(
+        totalBooks: totalBooks,
+        indexedBooks: indexedBooks,
+        contexts: contexts,
+      ),
     );
   }
 
   Future<AiBookInsight> buildBookInsight(Libro libro) async {
-    final anotaciones = await _dbHelper.obtenerTodasAnotaciones(libro.pdfId);
-    final aiDocument = await _dbHelper.obtenerDocumentoAi(libro.pdfId);
-    final extractedText = _usableExtractedText(aiDocument);
-    final tags = _extractKeywordsFromBook(
-      libro,
-      anotaciones,
-      extractedText: extractedText,
-      limit: 6,
+    final contexts = await _loadBookContexts();
+    final context = contexts.firstWhere(
+      (item) => item.libro.pdfId == libro.pdfId,
+      orElse: () => _BookContext(
+        libro: libro,
+        anotaciones: const [],
+        extractedText: '',
+        tags: const [],
+      ),
     );
-    final extractedCharacters = extractedText.length;
-    final indexedPageCount = _intValue(aiDocument?['page_count']);
-    final noteCount =
-        anotaciones.where((item) => item.tipo == TipoAnotacion.note).length;
-    final highlightCount = anotaciones
+
+    final extractedCharacters = context.extractedText.length;
+    final indexedPageCount =
+        await _resolvePageCount(libro.pdfId, libro.totalPaginas);
+    final noteCount = context.anotaciones
+        .where((item) => item.tipo == TipoAnotacion.note)
+        .length;
+    final highlightCount = context.anotaciones
         .where((item) => item.tipo == TipoAnotacion.highlight)
         .length;
-    final underlineCount = anotaciones
+    final underlineCount = context.anotaciones
         .where((item) => item.tipo == TipoAnotacion.underline)
         .length;
     final confidenceScore = _calculateConfidenceScore(
       extractedCharacters: extractedCharacters,
-      annotationCount: anotaciones.length,
+      annotationCount: context.anotaciones.length,
       noteCount: noteCount,
-      pageCount: indexedPageCount > 0 ? indexedPageCount : libro.totalPaginas,
+      pageCount: indexedPageCount,
     );
     final studyScore = _calculateStudyScore(
       libro: libro,
-      annotationCount: anotaciones.length,
+      annotationCount: context.anotaciones.length,
       noteCount: noteCount,
       extractedCharacters: extractedCharacters,
     );
     final extractionCoverage = _calculateExtractionCoverage(
       extractedCharacters: extractedCharacters,
-      pageCount: indexedPageCount > 0 ? indexedPageCount : libro.totalPaginas,
+      pageCount: indexedPageCount,
     );
 
-    final localInsight = AiBookInsight(
+    return AiBookInsight(
       libro: libro,
+      engineLabel: AiEngineConfig.engineLabel,
       headline: _buildBookHeadline(
         libro: libro,
-        extractedText: extractedText,
-        annotations: anotaciones.length,
+        extractedText: context.extractedText,
+        annotations: context.anotaciones.length,
       ),
       overview: _buildBookOverview(
-        libro: libro,
-        extractedText: extractedText,
-        tags: tags,
+        extractedText: context.extractedText,
+        tags: context.tags,
         confidenceScore: confidenceScore,
       ),
       diagnosis: _buildDiagnosis(
-        libro: libro,
-        extractedText: extractedText,
-        annotationCount: anotaciones.length,
+        extractedText: context.extractedText,
+        annotationCount: context.anotaciones.length,
         noteCount: noteCount,
         studyScore: studyScore,
       ),
-      suggestedCategory: _suggestCategory(libro, tags),
+      suggestedCategory: _suggestCategory(libro, context.tags),
       profileLabel: _buildProfileLabel(
-        extractedText: extractedText,
-        annotationCount: anotaciones.length,
+        extractedText: context.extractedText,
+        annotationCount: context.anotaciones.length,
         noteCount: noteCount,
       ),
       readinessLabel: _buildReadinessLabel(
-        extractedText: extractedText,
-        annotationCount: anotaciones.length,
+        extractedText: context.extractedText,
+        annotationCount: context.anotaciones.length,
       ),
       confidenceScore: confidenceScore,
       studyScore: studyScore,
       extractionCoverage: extractionCoverage,
       extractedCharacters: extractedCharacters,
-      indexedPageCount:
-          indexedPageCount > 0 ? indexedPageCount : libro.totalPaginas,
-      annotationCount: anotaciones.length,
+      indexedPageCount: indexedPageCount,
+      annotationCount: context.anotaciones.length,
       noteCount: noteCount,
       highlightCount: highlightCount,
       underlineCount: underlineCount,
-      tags: tags,
+      tags: context.tags,
       strengths: _buildStrengths(
         libro: libro,
-        extractedText: extractedText,
-        annotationCount: anotaciones.length,
+        extractedText: context.extractedText,
+        annotationCount: context.anotaciones.length,
         noteCount: noteCount,
       ),
       risks: _buildRisks(
         libro: libro,
-        extractedText: extractedText,
-        annotationCount: anotaciones.length,
+        extractedText: context.extractedText,
+        annotationCount: context.anotaciones.length,
       ),
       evidence: _buildEvidence(
-        extractedText: extractedText,
-        anotaciones: anotaciones,
-        tags: tags,
+        extractedText: context.extractedText,
+        anotaciones: context.anotaciones,
+        tags: context.tags,
       ),
       actionPlan: _buildActionPlan(
         libro: libro,
-        extractedText: extractedText,
-        annotationCount: anotaciones.length,
+        extractedText: context.extractedText,
+        annotationCount: context.anotaciones.length,
         noteCount: noteCount,
-        tags: tags,
+        tags: context.tags,
       ),
       studyPrompts: _buildStudyPrompts(
         libro: libro,
-        extractedText: extractedText,
-        anotaciones: anotaciones,
-        tags: tags,
+        extractedText: context.extractedText,
+        anotaciones: context.anotaciones,
+        tags: context.tags,
+      ),
+      relatedBooks: _buildRelatedBooks(
+        current: context,
+        allContexts: contexts,
       ),
     );
-
-    final remotePatch = await _remoteService.generateBookInsight(
-      libro: libro,
-      extractedText: extractedText,
-      anotaciones: anotaciones,
-    );
-    if (remotePatch == null) {
-      return localInsight;
-    }
-    return _mergeRemotePatch(localInsight, remotePatch);
   }
 
-  AiBookInsight _mergeRemotePatch(
-    AiBookInsight base,
-    AiRemoteBookInsightPatch patch,
-  ) {
-    return AiBookInsight(
-      libro: base.libro,
-      headline: patch.headline ?? base.headline,
-      overview: patch.overview ?? base.overview,
-      diagnosis: patch.diagnosis ?? base.diagnosis,
-      suggestedCategory: patch.suggestedCategory ?? base.suggestedCategory,
-      profileLabel: patch.profileLabel ?? base.profileLabel,
-      readinessLabel: patch.readinessLabel ?? base.readinessLabel,
-      confidenceScore: patch.confidenceScore ?? base.confidenceScore,
-      studyScore: patch.studyScore ?? base.studyScore,
-      extractionCoverage: base.extractionCoverage,
-      extractedCharacters: base.extractedCharacters,
-      indexedPageCount: base.indexedPageCount,
-      annotationCount: base.annotationCount,
-      noteCount: base.noteCount,
-      highlightCount: base.highlightCount,
-      underlineCount: base.underlineCount,
-      tags: patch.tags ?? base.tags,
-      strengths: patch.strengths ?? base.strengths,
-      risks: patch.risks ?? base.risks,
-      evidence: patch.evidence ?? base.evidence,
-      actionPlan: patch.actionPlan ?? base.actionPlan,
-      studyPrompts: patch.studyPrompts ?? base.studyPrompts,
-    );
+  Future<List<_BookContext>> _loadBookContexts() async {
+    final libros = await _dbHelper.obtenerLibros();
+    final contexts = <_BookContext>[];
+
+    for (final libro in libros) {
+      final anotaciones = await _dbHelper.obtenerTodasAnotaciones(libro.pdfId);
+      final aiDocument = await _dbHelper.obtenerDocumentoAi(libro.pdfId);
+      final extractedText = _usableExtractedText(aiDocument);
+      final tags = _extractKeywordsFromBook(
+        libro,
+        anotaciones,
+        extractedText: extractedText,
+        limit: 6,
+      );
+      contexts.add(
+        _BookContext(
+          libro: libro,
+          anotaciones: anotaciones,
+          extractedText: extractedText,
+          tags: tags,
+        ),
+      );
+    }
+
+    return contexts;
+  }
+
+  Future<int> _resolvePageCount(String pdfId, int localPages) async {
+    final aiDocument = await _dbHelper.obtenerDocumentoAi(pdfId);
+    final remotePages = _intValue(aiDocument?['page_count']);
+    return remotePages > 0 ? remotePages : localPages;
   }
 
   List<String> _extractKeywordsFromBook(
@@ -422,7 +437,10 @@ class AiInsightsService {
   }
 
   int _scoreBook(
-      Libro libro, List<Anotacion> anotaciones, String extractedText) {
+    Libro libro,
+    List<Anotacion> anotaciones,
+    String extractedText,
+  ) {
     var score = 0;
     score += math.min(extractedText.length ~/ 1200, 28);
     score += anotaciones.length * 5;
@@ -479,16 +497,12 @@ class AiInsightsService {
     required int indexedBooks,
     required int annotatedBooks,
   }) {
-    if (totalBooks == 0) {
-      return 'La IA aun no tiene biblioteca para analizar';
-    }
+    if (totalBooks == 0) return 'Biblioteca sin base analizable';
     if (indexedBooks == totalBooks && annotatedBooks > 0) {
-      return 'La biblioteca ya tiene una base analizable';
+      return 'Biblioteca lista para analisis';
     }
-    if (indexedBooks > 0) {
-      return 'La biblioteca esta en fase de consolidacion';
-    }
-    return 'La biblioteca necesita indexacion para despegar';
+    if (indexedBooks > 0) return 'Biblioteca en consolidacion';
+    return 'Biblioteca pendiente de indexacion';
   }
 
   String _buildLibraryOverview({
@@ -500,12 +514,12 @@ class AiInsightsService {
     required List<String> topTopics,
   }) {
     if (totalBooks == 0) {
-      return 'Agrega documentos para que el asistente pueda detectar temas, prioridades y riesgos de estudio.';
+      return 'Agrega documentos para activar analisis y recomendaciones.';
     }
     final topics = topTopics.isEmpty
-        ? 'sin temas dominantes todavia'
-        : 'con foco en ${topTopics.join(', ')}';
-    return 'La biblioteca contiene $totalBooks documentos, $indexedBooks ya indexados por IA, $annotatedBooks con anotaciones y $favoriteBooks favoritos. El sistema observa $totalAnnotations señales de lectura, $topics.';
+        ? 'sin temas dominantes'
+        : 'foco en ${topTopics.join(', ')}';
+    return '$totalBooks PDFs, $indexedBooks indexados, $annotatedBooks anotados, $favoriteBooks favoritos y $totalAnnotations señales; $topics.';
   }
 
   String _buildMaturityLabel({
@@ -516,12 +530,8 @@ class AiInsightsService {
     if (totalBooks == 0) return 'Sin base';
     final indexingRatio = indexedBooks / totalBooks;
     final annotationRatio = annotatedBooks / totalBooks;
-    if (indexingRatio >= 0.8 && annotationRatio >= 0.35) {
-      return 'Madura';
-    }
-    if (indexingRatio >= 0.5) {
-      return 'En crecimiento';
-    }
+    if (indexingRatio >= 0.8 && annotationRatio >= 0.35) return 'Madura';
+    if (indexingRatio >= 0.5) return 'En crecimiento';
     return 'Temprana';
   }
 
@@ -533,20 +543,16 @@ class AiInsightsService {
   }) {
     final strengths = <String>[];
     if (indexedBooks > 0) {
-      strengths.add(
-          '$indexedBooks documentos ya tienen texto indexado y permiten analisis real de contenido.');
+      strengths.add('$indexedBooks documentos ya tienen texto indexado.');
     }
     if (annotatedBooks > 0) {
-      strengths.add(
-          '$annotatedBooks documentos aportan señales humanas de estudio mediante anotaciones.');
+      strengths.add('$annotatedBooks documentos ya aportan señal de estudio.');
     }
     if (totalAnnotations >= 10) {
-      strengths.add(
-          'La biblioteca ya acumula suficiente actividad para sugerir prioridades con mas criterio.');
+      strengths.add('Ya hay actividad suficiente para priorizar mejor.');
     }
     if (strengths.isEmpty && totalBooks > 0) {
-      strengths.add(
-          'La estructura base esta lista: ahora hace falta generar mas contenido util para la IA.');
+      strengths.add('La base existe, pero aun falta mas señal util.');
     }
     return strengths.take(3).toList();
   }
@@ -558,20 +564,17 @@ class AiInsightsService {
   }) {
     final risks = <String>[];
     if (totalBooks == 0) {
-      risks.add(
-          'No hay documentos cargados, por lo que la IA no tiene contexto real.');
+      risks.add('No hay documentos cargados.');
       return risks;
     }
     if (indexedBooks < totalBooks) {
       risks.add(
-          '${totalBooks - indexedBooks} documentos aun no tienen texto indexado, lo que limita la precision del analisis.');
+          '${totalBooks - indexedBooks} documentos aun no estan indexados.');
     }
     if (annotatedBooks == 0) {
-      risks.add(
-          'No hay anotaciones; falta señal de uso para priorizar estudio o repaso.');
+      risks.add('No hay anotaciones para priorizar estudio.');
     } else if (annotatedBooks < math.max(1, totalBooks ~/ 4)) {
-      risks.add(
-          'Solo una parte pequeña de la biblioteca tiene anotaciones, lo que puede sesgar las recomendaciones.');
+      risks.add('La señal de anotaciones aun es baja.');
     }
     return risks.take(3).toList();
   }
@@ -583,32 +586,65 @@ class AiInsightsService {
   }) {
     final focus = <String>[];
     if (indexedBooks < totalBooks) {
-      focus.add('Completar la indexacion de texto de todos los PDFs.');
+      focus.add('Completar la indexacion de texto.');
     }
     if (totalAnnotations < math.max(3, totalBooks * 2)) {
-      focus.add('Aumentar notas y resaltados en los documentos prioritarios.');
+      focus.add('Aumentar notas en los documentos prioritarios.');
     }
-    focus.add(
-        'Concentrar la biblioteca en categorias mas claras y menos residuales.');
+    focus.add('Reducir la categoria General con clasificacion mas precisa.');
     return focus.take(3).toList();
   }
 
+  List<AiSmartCollection> _buildSmartCollections({
+    required int totalBooks,
+    required int indexedBooks,
+    required List<_BookContext> contexts,
+  }) {
+    final active = contexts
+        .where((item) =>
+            item.libro.paginaActual > 1 || item.anotaciones.isNotEmpty)
+        .length;
+    final general = contexts
+        .where((item) =>
+            item.libro.categoria.trim().isEmpty ||
+            item.libro.categoria == 'General')
+        .length;
+    final favorites = contexts.where((item) => item.libro.favorito).length;
+
+    return [
+      AiSmartCollection(
+        title: 'Lectura activa',
+        description: 'Documentos con avance o anotaciones.',
+        count: active,
+      ),
+      AiSmartCollection(
+        title: 'Pendientes de indexar',
+        description: 'PDFs que aun no tienen texto util.',
+        count: math.max(0, totalBooks - indexedBooks),
+      ),
+      AiSmartCollection(
+        title: 'Categoria General',
+        description: 'Documentos que conviene reclasificar.',
+        count: general,
+      ),
+      AiSmartCollection(
+        title: 'Favoritos',
+        description: 'Documentos marcados como importantes.',
+        count: favorites,
+      ),
+    ];
+  }
+
   String _buildRecommendationReason(Libro libro, int score) {
-    if (score >= 90) {
-      return 'Tiene mucha actividad, contenido indexado y señales claras para profundizar.';
-    }
-    if (libro.favorito) {
-      return 'Ya esta marcado como favorito y conviene mantenerlo en el radar.';
-    }
-    if (libro.paginaActual > 1) {
-      return 'Tiene avance de lectura y probablemente sea facil retomarlo.';
-    }
-    return 'Aporta suficiente contexto para convertirlo en una lectura activa.';
+    if (score >= 90) return 'Buen candidato para trabajo activo.';
+    if (libro.favorito) return 'Ya es favorito y conviene mantenerlo visible.';
+    if (libro.paginaActual > 1) return 'Tiene avance y es facil de retomar.';
+    return 'Tiene suficiente señal para explorarlo.';
   }
 
   String _buildRecommendationStatus(Libro libro, int score) {
     if (score >= 90) return 'Retomar ya';
-    if (libro.favorito) return 'Seguir de cerca';
+    if (libro.favorito) return 'Seguir';
     if (libro.paginaActual > 1) return 'Reactivar';
     return 'Explorar';
   }
@@ -619,47 +655,40 @@ class AiInsightsService {
     required int annotations,
   }) {
     if (extractedText.isNotEmpty && annotations >= 3) {
-      return 'Analisis consistente de ${libro.nombre}';
+      return 'Analisis consistente';
     }
-    if (extractedText.isNotEmpty) {
-      return 'Documento indexado y listo para profundizar';
-    }
-    if (annotations > 0) {
-      return 'Analisis apoyado principalmente en anotaciones';
-    }
-    return 'Documento con señal limitada';
+    if (extractedText.isNotEmpty) return 'Documento indexado';
+    if (annotations > 0) return 'Analisis por anotaciones';
+    return 'Señal limitada';
   }
 
   String _buildBookOverview({
-    required Libro libro,
     required String extractedText,
     required List<String> tags,
     required double confidenceScore,
   }) {
-    final sourceLabel = extractedText.isNotEmpty
-        ? 'texto real del PDF'
-        : 'metadatos y marcas de lectura';
+    final sourceLabel =
+        extractedText.isNotEmpty ? 'texto real' : 'metadatos y anotaciones';
     final focus = tags.isEmpty ? 'tema aun difuso' : tags.take(3).join(', ');
-    return 'La IA esta trabajando con $sourceLabel, muestra un nivel de confianza de ${confidenceScore.toStringAsFixed(0)}% y detecta foco en $focus para el documento ${libro.nombre}.';
+    return 'Fuente: $sourceLabel. Confianza ${confidenceScore.toStringAsFixed(0)}%. Foco: $focus.';
   }
 
   String _buildDiagnosis({
-    required Libro libro,
     required String extractedText,
     required int annotationCount,
     required int noteCount,
     required double studyScore,
   }) {
     if (extractedText.isEmpty && annotationCount == 0) {
-      return 'El documento aun no ofrece suficiente material para una lectura asistida seria. La prioridad es obtener texto util o generar primeras anotaciones.';
+      return 'Falta base para un analisis confiable.';
     }
     if (extractedText.isNotEmpty && annotationCount == 0) {
-      return 'El contenido ya es analizable, pero todavia falta señal humana. La IA puede resumirlo, aunque aun no sabe que partes consideras importantes.';
+      return 'Hay contenido, pero falta señal humana.';
     }
     if (noteCount == 0 && annotationCount >= 3) {
-      return 'Hay actividad de lectura, pero casi todo esta en resaltados. El siguiente salto de calidad es convertir parte de esa actividad en notas interpretativas.';
+      return 'Hay actividad, pero faltan notas interpretativas.';
     }
-    return 'El documento combina contenido indexado y señales de estudio. Con un score de ${studyScore.toStringAsFixed(0)}/100, ya puede tratarse como material de trabajo serio.';
+    return 'Combina contenido y señal de estudio. Score ${studyScore.toStringAsFixed(0)}/100.';
   }
 
   String _buildProfileLabel({
@@ -667,27 +696,21 @@ class AiInsightsService {
     required int annotationCount,
     required int noteCount,
   }) {
-    if (extractedText.isNotEmpty && noteCount >= 2) {
-      return 'Documento de trabajo';
-    }
-    if (extractedText.isNotEmpty && annotationCount > 0) {
-      return 'Lectura activa';
-    }
-    if (extractedText.isNotEmpty) return 'Base analizable';
-    if (annotationCount > 0) return 'Solo señales manuales';
-    return 'Sin contexto suficiente';
+    if (extractedText.isNotEmpty && noteCount >= 2) return 'Trabajo';
+    if (extractedText.isNotEmpty && annotationCount > 0) return 'Activa';
+    if (extractedText.isNotEmpty) return 'Analizable';
+    if (annotationCount > 0) return 'Manual';
+    return 'Basica';
   }
 
   String _buildReadinessLabel({
     required String extractedText,
     required int annotationCount,
   }) {
-    if (extractedText.isNotEmpty && annotationCount >= 3) {
-      return 'Listo para estudio';
-    }
-    if (extractedText.isNotEmpty) return 'Listo para resumen';
-    if (annotationCount > 0) return 'Listo para consolidacion';
-    return 'Pendiente de preparar';
+    if (extractedText.isNotEmpty && annotationCount >= 3) return 'Estudio';
+    if (extractedText.isNotEmpty) return 'Resumen';
+    if (annotationCount > 0) return 'Consolidar';
+    return 'Preparar';
   }
 
   List<String> _buildStrengths({
@@ -698,24 +721,19 @@ class AiInsightsService {
   }) {
     final strengths = <String>[];
     if (extractedText.isNotEmpty) {
-      strengths.add(
-          'La IA ya dispone de texto real del PDF para analizar contenido y no solo nombres o categorias.');
+      strengths.add('Tiene texto real del PDF.');
     }
     if (annotationCount > 0) {
-      strengths.add(
-          'El documento ya tiene señales de lectura que ayudan a priorizar fragmentos y temas.');
+      strengths.add('Ya tiene señal de lectura.');
     }
     if (noteCount >= 2) {
-      strengths.add(
-          'Las notas manuales aportan contexto interpretativo y elevan la calidad del analisis.');
+      strengths.add('Las notas elevan la calidad del analisis.');
     }
     if (libro.favorito) {
-      strengths.add(
-          'El documento esta marcado como favorito, lo que refuerza su prioridad de seguimiento.');
+      strengths.add('Esta marcado como favorito.');
     }
     if (strengths.isEmpty) {
-      strengths.add(
-          'La principal fortaleza es que el documento ya esta en la biblioteca y puede empezar a enriquecerse.');
+      strengths.add('Ya esta disponible para enriquecerlo.');
     }
     return strengths.take(4).toList();
   }
@@ -726,22 +744,12 @@ class AiInsightsService {
     required int annotationCount,
   }) {
     final risks = <String>[];
-    if (extractedText.isEmpty) {
-      risks.add(
-          'No hay texto extraido, por lo que el analisis depende de muy poca evidencia directa.');
-    }
-    if (annotationCount == 0) {
-      risks.add(
-          'No existen anotaciones que indiquen interes, dudas o prioridad real dentro del documento.');
-    }
+    if (extractedText.isEmpty) risks.add('No hay texto extraido.');
+    if (annotationCount == 0) risks.add('No hay anotaciones utiles.');
     if (libro.categoria == 'General' || libro.categoria.trim().isEmpty) {
-      risks.add(
-          'La clasificacion actual es demasiado amplia y dificulta organizar la biblioteca con criterio.');
+      risks.add('La categoria actual es demasiado amplia.');
     }
-    if (risks.isEmpty) {
-      risks.add(
-          'No se observan riesgos graves; el siguiente paso es profundizar la calidad del estudio.');
-    }
+    if (risks.isEmpty) risks.add('No se observan riesgos relevantes.');
     return risks.take(4).toList();
   }
 
@@ -756,7 +764,7 @@ class AiInsightsService {
         AiEvidenceItem(
           title: 'Temas detectados',
           snippet: tags.take(4).join(', '),
-          sourceLabel: 'analisis del contenido',
+          sourceLabel: 'analisis local',
         ),
       );
     }
@@ -788,7 +796,7 @@ class AiInsightsService {
         const AiEvidenceItem(
           title: 'Evidencia insuficiente',
           snippet:
-              'Todavia no hay texto ni anotaciones suficientes para fundamentar un criterio fuerte.',
+              'Aun no hay base suficiente para fundamentar un criterio fuerte.',
           sourceLabel: 'sin base',
         ),
       );
@@ -808,8 +816,7 @@ class AiInsightsService {
       actions.add(
         const AiActionItem(
           title: 'Asegurar texto util',
-          detail:
-              'Reescanea el PDF o valida si el archivo contiene texto seleccionable para elevar la calidad del analisis.',
+          detail: 'Reescanea el PDF o valida si contiene texto seleccionable.',
           priority: 'Alta',
         ),
       );
@@ -817,9 +824,8 @@ class AiInsightsService {
     if (annotationCount < 3) {
       actions.add(
         const AiActionItem(
-          title: 'Generar señal de lectura',
-          detail:
-              'Crea al menos 3 anotaciones en las secciones mas relevantes para que la IA distinga prioridad y contexto.',
+          title: 'Generar señal',
+          detail: 'Crea al menos 3 anotaciones en las secciones clave.',
           priority: 'Alta',
         ),
       );
@@ -827,9 +833,8 @@ class AiInsightsService {
     if (annotationCount >= 3 && noteCount == 0) {
       actions.add(
         const AiActionItem(
-          title: 'Convertir resaltados en notas',
-          detail:
-              'Añade una o dos notas interpretativas para pasar de marcacion visual a conocimiento utilizable.',
+          title: 'Agregar notas',
+          detail: 'Añade una o dos notas interpretativas.',
           priority: 'Media',
         ),
       );
@@ -837,9 +842,8 @@ class AiInsightsService {
     if (libro.categoria == 'General' || libro.categoria.trim().isEmpty) {
       actions.add(
         AiActionItem(
-          title: 'Aplicar categoria sugerida',
-          detail:
-              'La IA recomienda mover este documento a "${_suggestCategory(libro, tags)}" para mejorar su ubicacion en la biblioteca.',
+          title: 'Aplicar categoria',
+          detail: 'Mover a "${_suggestCategory(libro, tags)}".',
           priority: 'Media',
         ),
       );
@@ -847,9 +851,8 @@ class AiInsightsService {
     if (actions.isEmpty) {
       actions.add(
         const AiActionItem(
-          title: 'Consolidar aprendizaje',
-          detail:
-              'El documento ya esta bien estructurado; el siguiente paso es exportar resumen o convertir notas en material de estudio.',
+          title: 'Consolidar',
+          detail: 'Exporta resumen o convierte notas en material de estudio.',
           priority: 'Baja',
         ),
       );
@@ -865,26 +868,59 @@ class AiInsightsService {
   }) {
     final prompts = <String>[];
     for (final tag in tags.take(3)) {
-      prompts.add(
-          'Explica "$tag" con ejemplos concretos tomados de ${libro.nombre}.');
+      prompts.add('Explica "$tag" con ejemplos de ${libro.nombre}.');
     }
     for (final anotacion in anotaciones.take(2)) {
       final text = _annotationText(anotacion);
       if (text.isEmpty) continue;
-      prompts.add(
-          '¿Por que este fragmento fue importante para ti: "${_trimQuestion(text)}"?');
+      prompts.add('¿Por que fue importante: "${_trimQuestion(text)}"?');
     }
     if (prompts.length < 4) {
       for (final sentence in _sentencesFromText(extractedText).take(2)) {
-        prompts.add(
-            'Resume este fragmento en una idea util: "${_trimQuestion(sentence)}"');
+        prompts.add('Resume este fragmento: "${_trimQuestion(sentence)}"');
       }
     }
     if (prompts.isEmpty) {
-      prompts.add(
-          '¿Cual parece ser la idea central del documento y que informacion falta para confirmarla?');
+      prompts.add('¿Cual es la idea central del documento?');
     }
     return prompts.take(5).toList();
+  }
+
+  List<AiRelatedBook> _buildRelatedBooks({
+    required _BookContext current,
+    required List<_BookContext> allContexts,
+  }) {
+    final related = <({AiRelatedBook item, int score})>[];
+    final currentTags = current.tags.toSet();
+
+    for (final candidate in allContexts) {
+      if (candidate.libro.pdfId == current.libro.pdfId) continue;
+
+      final overlap = currentTags.intersection(candidate.tags.toSet()).length;
+      var score = overlap * 20;
+      if (candidate.libro.categoria == current.libro.categoria &&
+          current.libro.categoria != 'General') {
+        score += 25;
+      }
+      if (candidate.libro.favorito == current.libro.favorito) {
+        score += 5;
+      }
+      if (score <= 0) continue;
+
+      related.add((
+        score: score,
+        item: AiRelatedBook(
+          libro: candidate.libro,
+          reason: overlap > 0
+              ? 'Comparte ${math.min(overlap, 3)} tema(s) con este documento.'
+              : 'Comparte categoria y contexto de lectura.',
+          similarityScore: score.clamp(0, 100),
+        ),
+      ));
+    }
+
+    related.sort((a, b) => b.score.compareTo(a.score));
+    return related.take(4).map((entry) => entry.item).toList();
   }
 
   String _suggestCategory(Libro libro, List<String> tags) {
@@ -898,7 +934,7 @@ class AiInsightsService {
         'algoritmo',
         'sistema',
         'flutter',
-        'api'
+        'api',
       ],
       'Negocios': [
         'negocio',
@@ -906,7 +942,7 @@ class AiInsightsService {
         'marketing',
         'empresa',
         'finanzas',
-        'liderazgo'
+        'liderazgo',
       ],
       'Ciencia': [
         'fisica',
@@ -914,7 +950,7 @@ class AiInsightsService {
         'biologia',
         'investigacion',
         'cientifico',
-        'laboratorio'
+        'laboratorio',
       ],
       'Educacion': [
         'aprendizaje',
@@ -922,7 +958,7 @@ class AiInsightsService {
         'estudio',
         'docencia',
         'curso',
-        'pedagogia'
+        'pedagogia',
       ],
       'Legal': [
         'ley',
@@ -930,7 +966,7 @@ class AiInsightsService {
         'contrato',
         'juridico',
         'articulo',
-        'reglamento'
+        'reglamento',
       ],
     };
 

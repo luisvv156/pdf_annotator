@@ -48,8 +48,33 @@ class AiRecommendation {
   });
 }
 
+class AiRelatedBook {
+  final Libro libro;
+  final String reason;
+  final int similarityScore;
+
+  const AiRelatedBook({
+    required this.libro,
+    required this.reason,
+    required this.similarityScore,
+  });
+}
+
+class AiSmartCollection {
+  final String title;
+  final String description;
+  final int count;
+
+  const AiSmartCollection({
+    required this.title,
+    required this.description,
+    required this.count,
+  });
+}
+
 class AiBookInsight {
   final Libro libro;
+  final String engineLabel;
   final String headline;
   final String overview;
   final String diagnosis;
@@ -71,9 +96,11 @@ class AiBookInsight {
   final List<AiEvidenceItem> evidence;
   final List<AiActionItem> actionPlan;
   final List<String> studyPrompts;
+  final List<AiRelatedBook> relatedBooks;
 
   const AiBookInsight({
     required this.libro,
+    required this.engineLabel,
     required this.headline,
     required this.overview,
     required this.diagnosis,
@@ -95,10 +122,12 @@ class AiBookInsight {
     required this.evidence,
     required this.actionPlan,
     required this.studyPrompts,
+    required this.relatedBooks,
   });
 }
 
 class AiLibraryInsight {
+  final String engineLabel;
   final String headline;
   final String overview;
   final String maturityLabel;
@@ -115,8 +144,10 @@ class AiLibraryInsight {
   final List<String> focusAreas;
   final List<AiCategoryInsight> categories;
   final List<AiRecommendation> recommendations;
+  final List<AiSmartCollection> smartCollections;
 
   const AiLibraryInsight({
+    required this.engineLabel,
     required this.headline,
     required this.overview,
     required this.maturityLabel,
@@ -133,5 +164,6 @@ class AiLibraryInsight {
     required this.focusAreas,
     required this.categories,
     required this.recommendations,
+    required this.smartCollections,
   });
 }
